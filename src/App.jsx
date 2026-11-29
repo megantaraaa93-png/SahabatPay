@@ -17,6 +17,7 @@ import AccountSettingsPage from './pages/AccountSettingsPage';
 import AboutPage from './pages/AboutPage';
 import RecipientsPage from './pages/RecipientsPage';
 import SandboxPage from './pages/SandboxPage';
+import EasyTransactionsPage from './pages/EasyTransactionsPage';
 import MainLayout from './layouts/MainLayout';
 import ProtectedRoute from './components/common/ProtectedRoute';
 import { VerificationGuard, SetupPinGuard } from './components/common/OnboardingGuard';
@@ -93,6 +94,16 @@ function App() {
               element={
                 <ProtectedRoute>
                   <QrisPage />
+                </ProtectedRoute>
+              }
+            />
+
+            {/* Panel Transaksi terpadu (Easy Mode): Transfer, Isi Saldo, QRIS */}
+            <Route
+              path="/transaksi"
+              element={
+                <ProtectedRoute>
+                  <EasyTransactionsPage />
                 </ProtectedRoute>
               }
             />

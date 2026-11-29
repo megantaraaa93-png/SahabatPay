@@ -72,7 +72,11 @@ export default function DashboardPage() {
   const balancePercent = Math.min(100, Math.max(8, Math.round((balance / THRESHOLDS.TARGET) * 100)));
   const BalanceStatusIcon = balanceStatus.Icon;
 
-  const guideText = `Beranda SahabatPay. ${greeting}, ${userName}. Saldo e-wallet Anda saat ini adalah ${formatRupiah(balance)}. Tersedia tiga menu aksi utama: Top Up, Transfer, dan pembayaran QRIS.`;
+  const guideText = isEasyMode
+    ? `Beranda SahabatPay. ${greeting}, ${userName}. Saldo e-wallet Anda saat ini adalah ${formatRupiah(
+        balance
+      )}. Tombol besar Transaksi berada di bagian bawah layar. Di dalamnya ada Transfer, Isi Saldo, dan Bayar QRIS dalam satu panel.`
+    : `Beranda SahabatPay. ${greeting}, ${userName}. Saldo e-wallet Anda saat ini adalah ${formatRupiah(balance)}. Tersedia tiga menu aksi utama: Top Up, Transfer, dan pembayaran QRIS.`;
 
   const handleConfirmLogout = () => {
     setIsLogoutModalOpen(false);
@@ -293,7 +297,7 @@ export default function DashboardPage() {
         )}
       </section>
 
-      {/* ===== Easy Mode: Thumb-zone actions ===== */}
+      {/* ===== Easy Mode: Panel Transaksi Terpadu ===== */}
       {isEasyMode && (
         <section
           aria-label="Aksi utama mudah dijangkau jempol"
@@ -302,28 +306,23 @@ export default function DashboardPage() {
           <p className="text-xs font-bold text-brand-muted uppercase tracking-wider px-1">
             Aksi Utama
           </p>
-          <div className="grid grid-cols-1 gap-2.5">
-            <QuickActionEasy
-              icon={<QrCode size={28} />}
-              label="Scan QRIS"
-              iconBg="bg-amber-500"
-              onClick={() => { stopSpeech(); navigate('/qris'); }}
-            />
-            <div className="grid grid-cols-2 gap-2.5">
-              <QuickActionEasy
-                icon={<ArrowLeftRight size={24} />}
-                label="Transfer"
-                iconBg="bg-brand-forest"
-                onClick={() => { stopSpeech(); navigate('/transfer'); }}
-              />
-              <QuickActionEasy
-                icon={<CirclePlus size={24} />}
-                label="Top Up"
-                iconBg="bg-brand-emerald"
-                onClick={() => { stopSpeech(); navigate('/top-up'); }}
-              />
+          <button
+            type="button"
+            onClick={() => { stopSpeech(); navigate('/transaksi'); }}
+            className="flex min-h-[76px] w-full items-center gap-3 rounded-2xl border-2 border-brand-forest/30 bg-brand-forest p-4 text-left text-white shadow-card transition-all duration-200 active:scale-[0.98] hover:bg-brand-forest/90 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-forest/40"
+            aria-label="Buka panel Transaksi: Transfer, Isi Saldo, dan Bayar QRIS dalam satu panel"
+          >
+            <div className="w-14 h-14 rounded-xl bg-white/15 flex items-center justify-center shrink-0" aria-hidden="true">
+              <ArrowLeftRight size={28} />
             </div>
-          </div>
+            <div className="min-w-0 flex-1">
+              <p className="font-extrabold text-xl leading-tight">Transaksi</p>
+              <p className="text-sm text-white/85 font-medium">
+                Transfer, Isi Saldo, atau Bayar QRIS
+              </p>
+            </div>
+            <ChevronRight size={24} className="shrink-0 text-white/80" aria-hidden="true" />
+          </button>
         </section>
       )}
 
@@ -363,24 +362,6 @@ function QuickAction({ icon, label, iconBg, onClick }) {
         {icon}
       </div>
       <span className="font-semibold text-brand-charcoal text-sm">{label}</span>
-    </button>
-  );
-}
-
-function QuickActionEasy({ icon, label, iconBg, onClick }) {
-  return (
-    <button
-      onClick={onClick}
-      className="flex items-center gap-3 bg-white rounded-2xl border border-brand-border shadow-card p-4 min-h-[64px]
-        hover:shadow-card-md hover:border-brand-muted/30
-        transition-all duration-200 active:scale-[0.98]
-        focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-forest"
-      aria-label={label}
-    >
-      <div className={`${iconBg} w-14 h-14 rounded-xl flex items-center justify-center text-white shrink-0`} aria-hidden="true">
-        {icon}
-      </div>
-      <span className="font-semibold text-brand-charcoal text-lg">{label}</span>
     </button>
   );
 }

@@ -50,6 +50,10 @@ export const PAGE_CONTEXT_INFO = {
     name: 'Halaman Top Up Saldo',
     help: 'Pilih nominal isi saldo atau masukkan nominal sendiri, lalu pilih metode transfer bank, virtual account, atau gerai retail.',
   },
+  '/transaksi': {
+    name: 'Panel Transaksi Easy Mode',
+    help: 'Panel ini menyatukan tiga transaksi: Transfer, Isi Saldo, dan Pembayaran QRIS. Pilih salah satu tombol besar, isi formulir pada panel yang sama, lalu konfirmasi dengan PIN.',
+  },
   '/transfer': {
     name: 'Halaman Transfer Saldo',
     help: 'Pilih penerima dari daftar tersimpan atau cari pengguna terdaftar, lalu masukkan nominal transfer.',
@@ -512,6 +516,32 @@ function buildCommandRegistry() {
         navigate('/recipients');
       },
       description: '"Buka daftar penerima"',
+    },
+
+    {
+      patterns: [
+        /^(buka\s+)?(panel\s+)?transaksi$/,
+        /^(buka\s+)?menu\s+transaksi$/,
+        /^(buka\s+)?(panel\s+)?aksi\s+utama$/,
+      ],
+      handler: ({ navigate, speakText, playSuccessSound, mode }) => {
+        playSuccessSound();
+
+        // Di Mode Audio navigasi halaman tidak terlihat oleh pengguna, jadi
+        // asisten langsung menawarkan ketiga transaksi lewat suara.
+        if (mode === 'audio') {
+          speakText(
+            'Di Mode Audio, sebutkan langsung transaksi yang Anda inginkan. Contoh: transfer lima puluh ribu ke Siti Aminah, isi saldo seratus ribu, atau bayar QRIS di Sumeleh Coffee.'
+          );
+          return;
+        }
+
+        speakText(
+          'Membuka Panel Transaksi. Di sini tersedia tiga tombol besar: Transfer, Isi Saldo, dan Pembayaran QRIS.'
+        );
+        navigate('/transaksi');
+      },
+      description: '"Buka transaksi" / "Panel transaksi"',
     },
 
     {
