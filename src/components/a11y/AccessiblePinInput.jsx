@@ -54,13 +54,48 @@ export default function AccessiblePinInput({
   onCancel,
 }) {
   const { isEasyMode, isAudioMode } = useA11y();
-  const { playTickSound, playSuccessSound, playErrorSound, speakText } = useAudioGuidance();
+  const {
+    playTickSound,
+    playSuccessSound,
+    playErrorSound,
+    speakText: speakGuidance,
+  } = useAudioGuidance();
+
+  // Panduan PIN tidak dimasukkan ke riwayat percakapan karena memuat progres
+  // digit rahasia. Suara tetap dibacakan, hanya tidak dicatat sebagai transkrip.
+  const speakText = useCallback(
+    (text) => speakGuidance(text, { silentLog: true }),
+    [speakGuidance]
+  );
 
   // Buffer digit PIN tersimpan di memory React (TIDAK di LocalStorage)
   const [pinDigits, setPinDigits] = useState([]);
   const containerRef = useRef(null);
 
+  // Pastikan onComplete hanya terpanggil sekali per PIN lengkap.
+  const completionFiredRef = useRef(false);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+
   const isCompleted = pinDigits.length === pinLength;
+
+  // Kirim PIN tepat sekali setelah enam digit terisi. Dipisahkan dari updater
+  // setState agar tidak terpanggil ganda pada React StrictMode.
+  useEffect(() => {
+    if (pinDigits.length !== pinLength) {
+      completionFiredRef.current = false;
+      return undefined;
+    }
+
+    if (completionFiredRef.current) return undefined;
+    completionFiredRef.current = true;
+
+    const timer = setTimeout(() => {
+      onCompleteRef.current?.(pinDigits.join(''));
+    }, 200);
+
+    return () => clearTimeout(timer);
+  }, [pinDigits, pinLength]);
 
   // Nonaktifkan mikrofon saat komponen input PIN aktif demi privasi
   useEffect(() => {
@@ -114,17 +149,10 @@ export default function AccessiblePinInput({
           }
         }
 
-        // Trigger onComplete jika sudah mencapai 6 digit
-        if (next.length === pinLength && onComplete) {
-          setTimeout(() => {
-            onComplete(next.join(''));
-          }, 200);
-        }
-
         return next;
       });
     },
-    [disabled, isCompleted, pinLength, isAudioMode, playTickSound, playSuccessSound, speakText, onComplete]
+    [disabled, isCompleted, pinLength, isAudioMode, playTickSound, playSuccessSound, speakText]
   );
 
   // Hapus satu digit terakhir
@@ -182,18 +210,24 @@ export default function AccessiblePinInput({
 
   const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
+  // Mode Audio memakai layar terbatas (panel transaksi + kotak teks), sehingga
+  // keypad dipadatkan agar enam baris tombol tetap terlihat tanpa menggulir.
+  const compact = isAudioMode && !isEasyMode;
+
   return (
     <div
       ref={containerRef}
-      className={`w-full flex flex-col items-center gap-4 ${
-        isEasyMode ? 'p-4' : 'p-2'
+      className={`w-full flex flex-col items-center ${
+        isEasyMode ? 'gap-4 p-4' : compact ? 'gap-1 p-1' : 'gap-4 p-2'
       }`}
       role="region"
       aria-label="Keypad input PIN rahasia"
     >
       {/* 1. INDIKATOR PROGRES 6 DIGIT */}
       <div
-        className="flex items-center justify-center gap-3 py-2"
+        className={`flex items-center justify-center gap-3 ${
+          compact ? 'py-0.5' : isAudioMode ? 'py-1' : 'py-2'
+        }`}
         role="status"
         aria-label={`${pinDigits.length} dari ${pinLength} digit telah terisi`}
       >
@@ -203,7 +237,7 @@ export default function AccessiblePinInput({
             <div
               key={i}
               className={`transition-all duration-200 rounded-full border-2 ${
-                isEasyMode ? 'h-6 w-6' : 'h-4 w-4'
+                isEasyMode ? 'h-6 w-6' : compact ? 'h-3 w-3' : 'h-4 w-4'
               } ${
                 isFilled
                   ? 'bg-brand-forest border-brand-forest scale-110 shadow-sm'
@@ -223,11 +257,13 @@ export default function AccessiblePinInput({
 
       {/* 2. AUDIO GUIDANCE MODE CONTROLS: Tombol Ulangi Instruksi khusus */}
       {isAudioMode && (
-        <div className="w-full flex justify-center pb-1">
+        <div className={`w-full flex justify-center ${compact ? '' : 'pb-1'}`}>
           <button
             type="button"
             onClick={handleRepeatInstruction}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-brand-emerald/10 text-brand-emerald hover:bg-brand-emerald/20 focus-visible:ring-2 focus-visible:ring-brand-emerald"
+            className={`flex items-center gap-1.5 px-3 rounded-full font-semibold bg-brand-emerald/10 text-brand-emerald hover:bg-brand-emerald/20 focus-visible:ring-2 focus-visible:ring-brand-emerald ${
+              compact ? 'py-0.5 text-[10px]' : 'py-1 text-[11px]'
+            }`}
             aria-label="Ulangi instruksi panduan keypad suara"
           >
             <HelpCircle size={14} aria-hidden="true" />
@@ -239,7 +275,7 @@ export default function AccessiblePinInput({
       {/* 3. KEYPAD GRID NUMERIK (0-9) SESUAI MODE */}
       <div
         className={`w-full max-w-sm grid grid-cols-3 ${
-          isEasyMode ? 'gap-3.5' : isAudioMode ? 'gap-2.5' : 'gap-2'
+          isEasyMode ? 'gap-3.5' : compact ? 'gap-1' : 'gap-2'
         }`}
         role="group"
         aria-label="Tombol angka numerik"
@@ -256,7 +292,7 @@ export default function AccessiblePinInput({
               isEasyMode
                 ? 'min-h-[68px] min-w-[68px] text-3xl bg-white border-stone-300 shadow-md active:bg-stone-100'
                 : isAudioMode
-                ? 'min-h-[64px] min-w-[64px] text-2xl bg-white border-brand-border shadow-sm active:bg-brand-cream hover:bg-brand-cream/60'
+                ? 'min-h-[44px] min-w-[44px] text-lg bg-white border-brand-border shadow-sm active:bg-brand-cream hover:bg-brand-cream/60'
                 : 'min-h-[52px] text-xl bg-white border-stone-200 shadow-sm active:bg-stone-100 hover:bg-stone-50'
             } text-brand-charcoal dark:bg-stone-800 dark:border-stone-700 dark:text-stone-100`}
           >
@@ -274,7 +310,7 @@ export default function AccessiblePinInput({
             isEasyMode
               ? 'min-h-[68px] min-w-[68px] text-sm bg-rose-50 border-rose-200 text-rose-800 active:bg-rose-100'
               : isAudioMode
-              ? 'min-h-[64px] min-w-[64px] text-xs bg-rose-50 border-rose-200 text-rose-700 active:bg-rose-100'
+              ? 'min-h-[44px] min-w-[44px] text-xs bg-rose-50 border-rose-200 text-rose-700 active:bg-rose-100'
               : 'min-h-[52px] text-xs bg-stone-100 border-stone-200 text-stone-700 active:bg-stone-200'
           }`}
         >

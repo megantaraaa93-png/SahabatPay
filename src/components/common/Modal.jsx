@@ -13,6 +13,8 @@ export default function Modal({
   children,
   showDefaultFooter = false,
   size = 'md', // 'sm' | 'md' | 'lg'
+  zClassName = 'z-50',
+  compact = false,
 }) {
   const modalRef = useRef(null);
   const closeBtnRef = useRef(null);
@@ -89,7 +91,9 @@ export default function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-brand-charcoal/60 backdrop-blur-sm"
+      className={`fixed inset-0 ${zClassName} flex items-center justify-center bg-brand-charcoal/60 backdrop-blur-sm ${
+        compact ? 'p-2' : 'p-4'
+      }`}
       role="dialog"
       aria-modal="true"
       aria-labelledby="modal-title"
@@ -100,7 +104,11 @@ export default function Modal({
         className={`w-full ${maxWidths[size]} bg-white rounded-2xl shadow-card-lg border border-brand-border overflow-hidden animate-slide-up`}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-brand-border">
+        <div
+          className={`flex items-center justify-between border-b border-brand-border ${
+            compact ? 'px-4 py-2.5' : 'px-6 py-4'
+          }`}
+        >
           <h2 id="modal-title" className="text-base font-bold text-brand-charcoal">
             {title}
           </h2>
@@ -115,7 +123,11 @@ export default function Modal({
         </div>
 
         {/* Body */}
-        <div className="p-6 text-brand-charcoal text-sm leading-relaxed max-h-[75vh] overflow-y-auto">
+        <div
+          className={`text-brand-charcoal text-sm leading-relaxed overflow-y-auto ${
+            compact ? 'p-3 max-h-[calc(100dvh-5rem)]' : 'p-6 max-h-[75vh]'
+          }`}
+        >
           {children}
         </div>
 
