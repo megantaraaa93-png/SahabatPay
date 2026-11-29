@@ -8,6 +8,8 @@
  * 4. Ekstraksi nama penerima & nominal dari satu kalimat perintah.
  */
 
+import { findMerchant } from './merchantService.js';
+
 // Peta kata bilangan satuan/belasan/puluhan
 const WORD_TO_NUMBER = {
   nol: 0,
@@ -49,9 +51,10 @@ export function normalizeText(raw) {
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '');
 
-  // Pertahankan format angka dengan titik/koma seperti 100.000 atau 50,000
-  // Ganti tanda baca lain menjadi spasi
-  text = text.replace(/([0-9])[.,]([0-9]{3})(?![0-9])/g, '$1$2'); // e.g. 100.000 -> 100000
+  // Pertahankan format angka dengan titik/koma seperti 100.000, 1.500.000 atau 50,000
+  // Pemisah ribuan dihapus hanya jika diikuti kelompok tiga digit, sehingga
+  // desimal seperti "1,5 juta" tidak ikut berubah.
+  text = text.replace(/(\d)[.,](?=\d{3}(?:[.,]\d{3})*(?![0-9]))/g, '$1');
   text = text.replace(/[.,!?;:]/g, ' ');
   text = text.replace(/[-_]/g, ' ');
   text = text.replace(/\s+/g, ' ');
@@ -243,6 +246,46 @@ export function parseVoiceCommand(rawText) {
   if (/^(ganti|ubah)\s+penerima/i.test(clean)) {
     const rec = clean.replace(/^(ganti|ubah)\s+penerima\s*(ke|menjadi)?\s*/i, '').trim();
     return { intent: 'CHANGE_RECIPIENT', amount: null, recipientName: rec || null, rawText };
+  }
+
+  // 4b. Deteksi QRIS: "bayar qris 25 ribu di Sumeleh Coffee"
+  // "pembayaran qris" sengaja tidak dianggap transaksi agar tetap menjadi
+  // perintah navigasi ke halaman QRIS.
+  const isPayVerb = /\b(bayar|bayarkan|beli)\b/i.test(clean);
+  const hasQrisKeyword = /\b(qris|qr|kris|kueris|kyuris)\b/i.test(clean);
+
+  if (isPayVerb) {
+    // Merchant diambil dari frasa setelah "di" / "ke" / "kepada".
+    const merchantMatch = clean.match(/(?:^|\s)(?:di|ke|kepada)\s+([a-z0-9\s&]+)$/i);
+    let merchantQuery = merchantMatch ? merchantMatch[1].trim() : null;
+
+    // Buang sisa nominal dari nama merchant agar pencocokan tetap akurat.
+    if (merchantQuery) {
+      merchantQuery = merchantQuery
+        .replace(/\b\d[\d.,]*\b/g, ' ')
+        .replace(/\b(ribu|juta|rupiah|rb)\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    const amountText = clean.replace(
+      /\b(bayar|bayarkan|beli|pembayaran|pakai|dengan|menggunakan|qris|qr|kris|kueris|kyuris|tolong|saya|mau|ingin|sebesar|nominal|rp|rupiah)\b/gi,
+      ' '
+    );
+    const amount = parseIndonesianAmount(amountText);
+    const resolvedMerchant = merchantQuery ? findMerchant(merchantQuery) : null;
+
+    // Wajib ada kata QRIS atau merchant yang benar-benar terdaftar, supaya
+    // frasa navigasi seperti "bayar di kasir" tetap ditangani registry.
+    if (hasQrisKeyword || resolvedMerchant) {
+      return {
+        intent: 'QRIS',
+        amount,
+        recipientName: null,
+        merchantQuery: resolvedMerchant ? resolvedMerchant.merchantName : merchantQuery,
+        rawText,
+      };
+    }
   }
 
   // 5. Deteksi TRANSFER: e.g. "transfer 50 ribu ke megan", "kirim uang lima puluh ribu ke budi"

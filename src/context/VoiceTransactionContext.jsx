@@ -5,26 +5,21 @@ import { useA11y } from './A11yContext';
 import { useAudioGuidance } from '../hooks/useAudioGuidance';
 import { parseVoiceCommand, parseIndonesianAmount, normalizeText } from '../services/naturalLanguageParser';
 import { matchRecipient } from '../services/voiceRecipientMatcher';
+import { validateMerchant } from '../services/merchantService';
 import { formatRupiah } from '../utils/formatCurrency';
 import { validateTransactionAmount } from '../utils/transactionUtils';
+import { isPinVerified } from '../utils/pinResult';
+import {
+  TRANSACTION_STEPS,
+  TRANSACTION_ACTIONS,
+  decideTransactionAction,
+} from '../services/transactionOrchestrator';
 
 export const VoiceTransactionContext = createContext(null);
 
-export const TRANSACTION_STEPS = {
-  IDLE: 'IDLE',
-  // Transfer
-  SELECTING_RECIPIENT: 'SELECTING_RECIPIENT',
-  ENTERING_AMOUNT: 'ENTERING_AMOUNT',
-  REVIEWING: 'REVIEWING',
-  AWAITING_CONFIRMATION: 'AWAITING_CONFIRMATION',
-  AWAITING_PIN: 'AWAITING_PIN',
-  PROCESSING: 'PROCESSING',
-  SUCCESS: 'SUCCESS',
-  FAILED: 'FAILED',
-  CANCELLED: 'CANCELLED',
-  // Top Up
-  SELECTING_METHOD: 'SELECTING_METHOD',
-};
+// Tahapan transaksi didefinisikan pada modul orkestrasi murni agar dapat
+// diuji tanpa React, lalu diekspor ulang untuk kompatibilitas komponen.
+export { TRANSACTION_STEPS };
 
 const DEFAULT_TOPUP_METHOD = {
   id: 'virtual_account',
@@ -32,24 +27,33 @@ const DEFAULT_TOPUP_METHOD = {
   code: '8801-9923-4567-8901',
 };
 
+const MAX_PIN_ATTEMPTS = 3;
+
+const IDLE_STATE = {
+  type: null, // 'TRANSFER' | 'TOP_UP' | 'QRIS'
+  step: TRANSACTION_STEPS.IDLE,
+  recipient: null, // { name, phone, alias, ... }
+  merchant: null, // { merchantId, merchantName, ... } untuk QRIS
+  amount: null,
+  notes: '',
+  paymentMethod: DEFAULT_TOPUP_METHOD,
+  candidates: [], // jika ambigu
+  error: null,
+  result: null,
+};
+
+function buildIdempotencyKey(prefix) {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+}
+
 export function VoiceTransactionProvider({ children }) {
   const { user, verifyTransactionPin } = useAuth();
-  const { balance, transfer, topUp } = useWallet();
+  const { balance, transfer, topUp, payQris } = useWallet();
   const { isAudioMode } = useA11y();
   const { speakText, playSuccessSound, playErrorSound } = useAudioGuidance();
 
   // State utama transaksi suara
-  const [txState, setTxState] = useState({
-    type: null, // 'TRANSFER' | 'TOP_UP'
-    step: TRANSACTION_STEPS.IDLE,
-    recipient: null, // { name, phone, alias, ... }
-    amount: null,
-    notes: '',
-    paymentMethod: DEFAULT_TOPUP_METHOD,
-    candidates: [], // jika ambigu
-    error: null,
-    result: null,
-  });
+  const [txState, setTxState] = useState(IDLE_STATE);
 
   const [isPinModalOpen, setIsPinModalOpen] = useState(false);
   const [pinAttempts, setPinAttempts] = useState(0);
@@ -58,20 +62,19 @@ export function VoiceTransactionProvider({ children }) {
   const txStateRef = useRef(txState);
   txStateRef.current = txState;
 
+  // Idempotency key dibuat sekali per percobaan transaksi, bukan setiap kali
+  // modal PIN dibuka, agar retry manual tetap terlindungi dari duplikasi.
+  const idempotencyKeyRef = useRef(null);
+
+  // Penanda PIN terakhir yang diproses, untuk mencegah eksekusi ganda.
+  const lastPinSubmitRef = useRef({ pin: null, at: 0 });
+
   const resetTransaction = useCallback((reason = null) => {
     setIsPinModalOpen(false);
     setPinAttempts(0);
-    setTxState({
-      type: null,
-      step: TRANSACTION_STEPS.IDLE,
-      recipient: null,
-      amount: null,
-      notes: '',
-      paymentMethod: DEFAULT_TOPUP_METHOD,
-      candidates: [],
-      error: null,
-      result: null,
-    });
+    idempotencyKeyRef.current = null;
+    lastPinSubmitRef.current = { pin: null, at: 0 };
+    setTxState(IDLE_STATE);
     if (reason && isAudioMode) {
       speakText(reason);
     }
@@ -105,15 +108,11 @@ export function VoiceTransactionProvider({ children }) {
         playErrorSound();
         speakText(`Penerima bernama ${recipientParam} tidak ditemukan di daftar kontak Anda.`);
         setTxState({
+          ...IDLE_STATE,
           type: 'TRANSFER',
           step: TRANSACTION_STEPS.SELECTING_RECIPIENT,
-          recipient: null,
           amount: amountParam,
-          notes: '',
-          paymentMethod: null,
-          candidates: [],
           error: `Penerima ${recipientParam} tidak ditemukan.`,
-          result: null,
         });
         return;
       }
@@ -125,15 +124,11 @@ export function VoiceTransactionProvider({ children }) {
       playSuccessSound();
       speakText(`Ditemukan beberapa penerima yang mirip: ${candidateNames}. Silakan sebutkan dengan lebih jelas.`);
       setTxState({
+        ...IDLE_STATE,
         type: 'TRANSFER',
         step: TRANSACTION_STEPS.SELECTING_RECIPIENT,
-        recipient: null,
         amount: amountParam,
-        notes: '',
-        paymentMethod: null,
         candidates,
-        error: null,
-        result: null,
       });
       return;
     }
@@ -143,15 +138,10 @@ export function VoiceTransactionProvider({ children }) {
       playSuccessSound();
       speakText('Siapa nama penerima yang ingin Anda tuju?');
       setTxState({
+        ...IDLE_STATE,
         type: 'TRANSFER',
         step: TRANSACTION_STEPS.SELECTING_RECIPIENT,
-        recipient: null,
         amount: amountParam,
-        notes: '',
-        paymentMethod: null,
-        candidates: [],
-        error: null,
-        result: null,
       });
       return;
     }
@@ -162,15 +152,10 @@ export function VoiceTransactionProvider({ children }) {
       playSuccessSound();
       speakText(`Penerima ${resolvedRecipient.name || resolvedRecipient.alias} dipilih. Berapa nominal yang ingin Anda transfer?`);
       setTxState({
+        ...IDLE_STATE,
         type: 'TRANSFER',
         step: TRANSACTION_STEPS.ENTERING_AMOUNT,
         recipient: resolvedRecipient,
-        amount: null,
-        notes: '',
-        paymentMethod: null,
-        candidates: [],
-        error: null,
-        result: null,
       });
       return;
     }
@@ -181,15 +166,11 @@ export function VoiceTransactionProvider({ children }) {
       playErrorSound();
       speakText(`Nominal tidak valid: ${val.error}. Silakan sebutkan nominal baru minimal sepuluh ribu rupiah.`);
       setTxState({
+        ...IDLE_STATE,
         type: 'TRANSFER',
         step: TRANSACTION_STEPS.ENTERING_AMOUNT,
         recipient: resolvedRecipient,
-        amount: null,
-        notes: '',
-        paymentMethod: null,
-        candidates: [],
         error: val.error,
-        result: null,
       });
       return;
     }
@@ -198,34 +179,28 @@ export function VoiceTransactionProvider({ children }) {
       playErrorSound();
       speakText(`Saldo Anda tidak mencukupi untuk mentransfer ${formatRupiah(amountParam)}. Saldo Anda saat ini ${formatRupiah(balance)}.`);
       setTxState({
+        ...IDLE_STATE,
         type: 'TRANSFER',
         step: TRANSACTION_STEPS.ENTERING_AMOUNT,
         recipient: resolvedRecipient,
-        amount: null,
-        notes: '',
-        paymentMethod: null,
-        candidates: [],
         error: 'Saldo tidak mencukupi.',
-        result: null,
       });
       return;
     }
 
     // Lengkap! Masuk ke AWAITING_CONFIRMATION
+    idempotencyKeyRef.current = buildIdempotencyKey('voice_tf');
     playSuccessSound();
     speakText(
       `Konfirmasi: Anda akan mentransfer ${formatRupiah(amountParam)} ke ${resolvedRecipient.name || resolvedRecipient.alias}. Katakan Lanjut atau Setuju untuk konfirmasi, atau Batal untuk membatalkan.`
     );
     setTxState({
+      ...IDLE_STATE,
       type: 'TRANSFER',
       step: TRANSACTION_STEPS.AWAITING_CONFIRMATION,
       recipient: resolvedRecipient,
       amount: amountParam,
-      notes: 'Transfer via Voice AI',
-      paymentMethod: null,
-      candidates: [],
-      error: null,
-      result: null,
+      notes: 'Transfer via Asisten SahabatPay',
     });
   }, [user, balance, playSuccessSound, playErrorSound, speakText]);
 
@@ -243,15 +218,10 @@ export function VoiceTransactionProvider({ children }) {
       playSuccessSound();
       speakText('Berapa nominal isi saldo yang Anda inginkan?');
       setTxState({
+        ...IDLE_STATE,
         type: 'TOP_UP',
         step: TRANSACTION_STEPS.ENTERING_AMOUNT,
-        recipient: null,
-        amount: null,
-        notes: '',
         paymentMethod: DEFAULT_TOPUP_METHOD,
-        candidates: [],
-        error: null,
-        result: null,
       });
       return;
     }
@@ -261,36 +231,134 @@ export function VoiceTransactionProvider({ children }) {
       playErrorSound();
       speakText(`Nominal isi saldo tidak valid: ${val.error}. Minimal sepuluh ribu rupiah.`);
       setTxState({
+        ...IDLE_STATE,
         type: 'TOP_UP',
         step: TRANSACTION_STEPS.ENTERING_AMOUNT,
-        recipient: null,
-        amount: null,
-        notes: '',
         paymentMethod: DEFAULT_TOPUP_METHOD,
-        candidates: [],
         error: val.error,
-        result: null,
       });
       return;
     }
 
     // Masuk ke AWAITING_CONFIRMATION
+    idempotencyKeyRef.current = buildIdempotencyKey('voice_topup');
     playSuccessSound();
     speakText(
-      `Konfirmasi isi saldo sebesar ${formatRupiah(amountParam)} menggunakan ${DEFAULT_TOPUP_METHOD.name}. Katakan Setuju atau Lanjut untuk memproses, atau Batal untuk membatalkan.`
+      `Konfirmasi isi saldo sebesar ${formatRupiah(amountParam)} menggunakan ${DEFAULT_TOPUP_METHOD.name}. Katakan Setuju atau Lanjut untuk melanjutkan ke verifikasi PIN, atau Batal untuk membatalkan.`
     );
     setTxState({
+      ...IDLE_STATE,
       type: 'TOP_UP',
       step: TRANSACTION_STEPS.AWAITING_CONFIRMATION,
-      recipient: null,
       amount: amountParam,
-      notes: '',
       paymentMethod: DEFAULT_TOPUP_METHOD,
-      candidates: [],
-      error: null,
-      result: null,
     });
   }, [user, playSuccessSound, playErrorSound, speakText]);
+
+  /**
+   * Memulai alur pembayaran QRIS.
+   *
+   * @param {string|Object|null} merchantParam - nama/kode merchant, atau objek merchant
+   * @param {number|null} amountParam - nominal pembayaran
+   */
+  const initiateQris = useCallback((merchantParam = null, amountParam = null) => {
+    if (!user) {
+      playErrorSound();
+      speakText('Silakan masuk ke akun terlebih dahulu untuk melakukan pembayaran QRIS.');
+      return;
+    }
+
+    let resolvedMerchant = null;
+
+    if (merchantParam) {
+      const check = validateMerchant(merchantParam);
+
+      if (!check.isValid) {
+        playErrorSound();
+        speakText(`${check.error} Silakan sebutkan nama merchant demo lain, misalnya Sumeleh Coffee atau Minimarket Sahabat.`);
+        setTxState({
+          ...IDLE_STATE,
+          type: 'QRIS',
+          step: TRANSACTION_STEPS.SELECTING_MERCHANT,
+          amount: amountParam,
+          error: check.error,
+        });
+        return;
+      }
+
+      resolvedMerchant = check.merchant;
+    }
+
+    if (!resolvedMerchant) {
+      playSuccessSound();
+      speakText(
+        'Merchant mana yang ingin Anda bayar? Sebutkan nama merchant demo, misalnya Sumeleh Coffee, Minimarket Sahabat, atau Kantin Kampus.'
+      );
+      setTxState({
+        ...IDLE_STATE,
+        type: 'QRIS',
+        step: TRANSACTION_STEPS.SELECTING_MERCHANT,
+        amount: amountParam,
+      });
+      return;
+    }
+
+    if (!amountParam || amountParam <= 0) {
+      playSuccessSound();
+      speakText(
+        `Merchant ${resolvedMerchant.merchantName} dipilih. Berapa nominal pembayaran yang ingin Anda lakukan?`
+      );
+      setTxState({
+        ...IDLE_STATE,
+        type: 'QRIS',
+        step: TRANSACTION_STEPS.ENTERING_AMOUNT,
+        merchant: resolvedMerchant,
+      });
+      return;
+    }
+
+    const val = validateTransactionAmount(amountParam, { minAmount: 10000, maxAmount: 10000000 });
+    if (!val.isValid) {
+      playErrorSound();
+      speakText(`Nominal pembayaran tidak valid: ${val.error}. Silakan sebutkan nominal baru minimal sepuluh ribu rupiah.`);
+      setTxState({
+        ...IDLE_STATE,
+        type: 'QRIS',
+        step: TRANSACTION_STEPS.ENTERING_AMOUNT,
+        merchant: resolvedMerchant,
+        error: val.error,
+      });
+      return;
+    }
+
+    if (amountParam > balance) {
+      playErrorSound();
+      speakText(
+        `Saldo Anda tidak mencukupi untuk membayar ${formatRupiah(amountParam)}. Saldo Anda saat ini ${formatRupiah(balance)}.`
+      );
+      setTxState({
+        ...IDLE_STATE,
+        type: 'QRIS',
+        step: TRANSACTION_STEPS.ENTERING_AMOUNT,
+        merchant: resolvedMerchant,
+        error: 'Saldo tidak mencukupi.',
+      });
+      return;
+    }
+
+    idempotencyKeyRef.current = buildIdempotencyKey('voice_qris');
+    playSuccessSound();
+    speakText(
+      `Konfirmasi pembayaran QRIS sebesar ${formatRupiah(amountParam)} kepada ${resolvedMerchant.merchantName}. Katakan Lanjut atau Setuju untuk melanjutkan ke verifikasi PIN, atau Batal untuk membatalkan.`
+    );
+    setTxState({
+      ...IDLE_STATE,
+      type: 'QRIS',
+      step: TRANSACTION_STEPS.AWAITING_CONFIRMATION,
+      merchant: resolvedMerchant,
+      amount: amountParam,
+    });
+  }, [user, balance, playSuccessSound, playErrorSound, speakText]);
 
   /**
    * Handler saat PIN selesai diinput pada keypad (AccessiblePinInput atau GiantKeypad)
@@ -305,29 +373,45 @@ export function VoiceTransactionProvider({ children }) {
       return;
     }
 
-    const isCorrect = await verifyTransactionPin(pinInput);
-    if (!isCorrect) {
+    // Cegah PIN yang sama diproses dua kali (mis. pengiriman ganda dari keypad),
+    // agar transaksi seperti isi saldo tidak dieksekusi berulang.
+    const now = Date.now();
+    const last = lastPinSubmitRef.current;
+    if (last.pin === pinInput && now - last.at < 1500) {
+      return;
+    }
+    lastPinSubmitRef.current = { pin: pinInput, at: now };
+
+    // verifyTransactionPin mengembalikan objek { success, message }.
+    const pinCheck = await verifyTransactionPin(pinInput);
+
+    if (!isPinVerified(pinCheck)) {
       const nextAttempts = pinAttempts + 1;
       setPinAttempts(nextAttempts);
       playErrorSound();
 
-      if (nextAttempts >= 3) {
+      if (nextAttempts >= MAX_PIN_ATTEMPTS) {
         speakText('PIN salah tiga kali. Transaksi dibatalkan demi keamanan.');
         resetTransaction();
       } else {
-        speakText(`PIN salah. Anda memiliki ${3 - nextAttempts} kesempatan lagi. Silakan coba lagi.`);
+        speakText(
+          `PIN salah. Anda memiliki ${MAX_PIN_ATTEMPTS - nextAttempts} kesempatan lagi. Silakan coba lagi.`
+        );
       }
       return;
     }
 
     // PIN Benar -> Eksekusi Transaksi
+    setPinAttempts(0);
     setIsPinModalOpen(false);
     setTxState((prev) => ({ ...prev, step: TRANSACTION_STEPS.PROCESSING }));
     speakText('PIN berhasil diverifikasi. Memproses transaksi Anda...');
 
+    const idempotencyKey = idempotencyKeyRef.current || buildIdempotencyKey('voice_tx');
+    idempotencyKeyRef.current = idempotencyKey;
+
     if (cur.type === 'TRANSFER') {
       try {
-        const idempotencyKey = `voice_tx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
         const res = await transfer(cur.recipient, cur.amount, cur.notes, idempotencyKey);
 
         if (res.success) {
@@ -335,29 +419,25 @@ export function VoiceTransactionProvider({ children }) {
           const succMsg = `Transfer sebesar ${formatRupiah(cur.amount)} ke ${cur.recipient.name || cur.recipient.alias} berhasil dilakukan. Sisa saldo Anda ${formatRupiah(res.newBalance)}.`;
           speakText(succMsg);
           setTxState({
+            ...IDLE_STATE,
             type: 'TRANSFER',
             step: TRANSACTION_STEPS.SUCCESS,
             recipient: cur.recipient,
             amount: cur.amount,
             notes: cur.notes,
-            paymentMethod: null,
-            candidates: [],
-            error: null,
             result: res,
           });
         } else {
           playErrorSound();
           speakText(`Transfer gagal: ${res.error || 'Terjadi kesalahan sistem.'}`);
           setTxState({
+            ...IDLE_STATE,
             type: 'TRANSFER',
             step: TRANSACTION_STEPS.FAILED,
             recipient: cur.recipient,
             amount: cur.amount,
             notes: cur.notes,
-            paymentMethod: null,
-            candidates: [],
             error: res.error,
-            result: null,
           });
         }
       } catch (err) {
@@ -365,51 +445,102 @@ export function VoiceTransactionProvider({ children }) {
         speakText('Terjadi kendala saat memproses transfer.');
         setTxState((prev) => ({ ...prev, step: TRANSACTION_STEPS.FAILED, error: err.message }));
       }
+      return;
     }
-  }, [verifyTransactionPin, pinAttempts, transfer, playSuccessSound, playErrorSound, speakText, resetTransaction]);
 
-  /**
-   * Eksekusi Top Up setelah konfirmasi (Top up simulasi tidak membutuhkan PIN)
-   */
-  const executeTopUpProcess = useCallback(async () => {
-    const cur = txStateRef.current;
-    if (cur.type !== 'TOP_UP' || cur.step !== TRANSACTION_STEPS.PROCESSING) return;
+    if (cur.type === 'QRIS') {
+      try {
+        const res = await payQris(cur.merchant, cur.amount, idempotencyKey);
 
-    try {
-      const res = await topUp(cur.amount, cur.paymentMethod.name, {
-        methodId: cur.paymentMethod.id,
-        code: cur.paymentMethod.code,
-      });
-
-      if (res.success) {
-        playSuccessSound();
-        speakText(`Pengisian saldo sebesar ${formatRupiah(cur.amount)} berhasil. Saldo Anda sekarang ${formatRupiah(res.newBalance)}.`);
-        setTxState({
-          type: 'TOP_UP',
-          step: TRANSACTION_STEPS.SUCCESS,
-          recipient: null,
-          amount: cur.amount,
-          notes: '',
-          paymentMethod: cur.paymentMethod,
-          candidates: [],
-          error: null,
-          result: res,
-        });
-      } else {
+        if (res.success) {
+          playSuccessSound();
+          speakText(
+            `Pembayaran sebesar ${formatRupiah(cur.amount)} kepada ${cur.merchant.merchantName} berhasil. Sisa saldo Anda ${formatRupiah(res.newBalance)}.`
+          );
+          setTxState({
+            ...IDLE_STATE,
+            type: 'QRIS',
+            step: TRANSACTION_STEPS.SUCCESS,
+            merchant: cur.merchant,
+            amount: cur.amount,
+            result: res,
+          });
+        } else {
+          playErrorSound();
+          speakText(`Pembayaran gagal: ${res.error || 'Terjadi kesalahan sistem.'}`);
+          setTxState({
+            ...IDLE_STATE,
+            type: 'QRIS',
+            step: TRANSACTION_STEPS.FAILED,
+            merchant: cur.merchant,
+            amount: cur.amount,
+            error: res.error,
+          });
+        }
+      } catch (err) {
         playErrorSound();
-        speakText(`Top up gagal: ${res.error}`);
-        setTxState((prev) => ({ ...prev, step: TRANSACTION_STEPS.FAILED, error: res.error }));
+        speakText('Terjadi kendala saat memproses pembayaran QRIS.');
+        setTxState((prev) => ({ ...prev, step: TRANSACTION_STEPS.FAILED, error: err.message }));
       }
-    } catch (err) {
-      playErrorSound();
-      speakText('Terjadi kendala saat memproses pengisian saldo.');
-      setTxState((prev) => ({ ...prev, step: TRANSACTION_STEPS.FAILED, error: err.message }));
+      return;
     }
-  }, [topUp, playSuccessSound, playErrorSound, speakText]);
+
+    if (cur.type === 'TOP_UP') {
+      try {
+        const res = await topUp(cur.amount, cur.paymentMethod.name, {
+          methodId: cur.paymentMethod.id,
+          code: cur.paymentMethod.code,
+        });
+
+        if (res.success) {
+          playSuccessSound();
+          speakText(
+            `Pengisian saldo sebesar ${formatRupiah(cur.amount)} berhasil. Saldo Anda sekarang ${formatRupiah(res.newBalance)}.`
+          );
+          setTxState({
+            ...IDLE_STATE,
+            type: 'TOP_UP',
+            step: TRANSACTION_STEPS.SUCCESS,
+            amount: cur.amount,
+            paymentMethod: cur.paymentMethod,
+            result: res,
+          });
+        } else {
+          playErrorSound();
+          speakText(`Top up gagal: ${res.error || 'Terjadi kesalahan sistem.'}`);
+          setTxState({
+            ...IDLE_STATE,
+            type: 'TOP_UP',
+            step: TRANSACTION_STEPS.FAILED,
+            amount: cur.amount,
+            paymentMethod: cur.paymentMethod,
+            error: res.error,
+          });
+        }
+      } catch (err) {
+        playErrorSound();
+        speakText('Terjadi kendala saat memproses pengisian saldo.');
+        setTxState((prev) => ({ ...prev, step: TRANSACTION_STEPS.FAILED, error: err.message }));
+      }
+    }
+  }, [
+    verifyTransactionPin,
+    pinAttempts,
+    transfer,
+    payQris,
+    topUp,
+    playSuccessSound,
+    playErrorSound,
+    speakText,
+    resetTransaction,
+  ]);
 
   /**
-   * Mengolah input suara ketika transaksi sedang berlangsung atau menerima perintah baru
-   * Mengembalikan `true` jika perintah ditangani oleh orchestrator, `false` jika diteruskan ke command registry normal.
+   * Mengolah input perintah (suara maupun teks) ketika transaksi sedang
+   * berlangsung atau menerima perintah transaksi baru.
+   *
+   * Mengembalikan `true` jika perintah ditangani oleh orchestrator, `false`
+   * jika diteruskan ke command registry normal.
    *
    * @param {string} rawText
    * @returns {boolean}
@@ -419,120 +550,123 @@ export function VoiceTransactionProvider({ children }) {
     const parsed = parseVoiceCommand(rawText);
     const clean = normalizeText(rawText);
 
-    // 1. Jika pengguna memerintahkan pembatalan saat transaksi aktif
-    if (parsed.intent === 'CANCEL') {
-      if (cur.step !== TRANSACTION_STEPS.IDLE) {
+    // parseVoiceCommand sudah mengekstrak nominal, tetapi frasa angka murni
+    // ("lima puluh ribu") tetap dicadangkan ke parser nominal.
+    const resolvedAmount = parsed.amount || parseIndonesianAmount(clean);
+
+    const decision = decideTransactionAction({
+      step: cur.step,
+      type: cur.type,
+      parsed: { ...parsed, amount: resolvedAmount },
+      clean,
+    });
+
+    const startByKind = (kind, payload, isRestart = false) => {
+      if (isRestart) resetTransaction();
+
+      if (kind === 'TRANSFER') {
+        initiateTransfer(payload.recipientName, payload.amount);
+      } else if (kind === 'TOP_UP') {
+        initiateTopUp(payload.amount);
+      } else if (kind === 'QRIS') {
+        initiateQris(payload.merchantQuery, payload.amount);
+      }
+    };
+
+    switch (decision.action) {
+      case TRANSACTION_ACTIONS.CANCEL:
         playSuccessSound();
-        resetTransaction('Aktivitas transaksi suara telah dibatalkan.');
+        resetTransaction('Aktivitas transaksi telah dibatalkan.');
         return true;
-      }
-      return false; // biarkan handler registry menangani "batal" umum
-    }
 
-    // 2. Jika transaksi sedang IDLE, cek apakah ucapan adalah perintah transaksi langsung
-    if (cur.step === TRANSACTION_STEPS.IDLE) {
-      if (parsed.intent === 'TRANSFER') {
-        initiateTransfer(parsed.recipientName, parsed.amount);
+      case TRANSACTION_ACTIONS.START:
+        startByKind(decision.kind, decision, false);
         return true;
-      }
-      if (parsed.intent === 'TOP_UP') {
-        initiateTopUp(parsed.amount);
+
+      case TRANSACTION_ACTIONS.RESTART:
+        startByKind(decision.kind, decision, true);
         return true;
-      }
-      return false; // bukan transaksi, teruskan ke registry
-    }
 
-    // 3. Jika sedang SELECTING_RECIPIENT
-    if (cur.step === TRANSACTION_STEPS.SELECTING_RECIPIENT) {
-      // Pengguna menyebut nama penerima baru
-      const targetName = parsed.recipientName || clean.replace(/^(ke|untuk|kepada)\s+/i, '');
-      initiateTransfer(targetName, cur.amount);
-      return true;
-    }
+      case TRANSACTION_ACTIONS.SET_RECIPIENT:
+        initiateTransfer(decision.name, cur.amount);
+        return true;
 
-    // 4. Jika sedang ENTERING_AMOUNT
-    if (cur.step === TRANSACTION_STEPS.ENTERING_AMOUNT) {
-      const amt = parsed.amount || parseIndonesianAmount(clean);
-      if (amt && amt > 0) {
+      case TRANSACTION_ACTIONS.SET_MERCHANT:
+        initiateQris(decision.name, cur.amount);
+        return true;
+
+      case TRANSACTION_ACTIONS.SET_AMOUNT:
         if (cur.type === 'TRANSFER') {
-          initiateTransfer(cur.recipient, amt);
+          initiateTransfer(cur.recipient, decision.amount);
         } else if (cur.type === 'TOP_UP') {
-          initiateTopUp(amt);
+          initiateTopUp(decision.amount);
+        } else if (cur.type === 'QRIS') {
+          initiateQris(cur.merchant, decision.amount);
         }
         return true;
-      }
-      playErrorSound();
-      speakText('Nominal belum terbaca dengan jelas. Silakan sebutkan nominal angka, misalnya lima puluh ribu rupiah.');
-      return true;
-    }
 
-    // 5. Jika sedang AWAITING_CONFIRMATION
-    if (cur.step === TRANSACTION_STEPS.AWAITING_CONFIRMATION) {
-      if (parsed.intent === 'CONFIRM') {
-        if (cur.type === 'TRANSFER') {
-          // Masuk ke input PIN aman
-          playSuccessSound();
-          setTxState((prev) => ({ ...prev, step: TRANSACTION_STEPS.AWAITING_PIN }));
-          setIsPinModalOpen(true);
-          speakText('Silakan masukkan enam digit PIN transaksi Anda secara rahasia melalui keypad di layar.');
-          return true;
-        }
-        if (cur.type === 'TOP_UP') {
-          playSuccessSound();
-          setTxState((prev) => ({ ...prev, step: TRANSACTION_STEPS.PROCESSING }));
-          speakText('Memproses pengisian saldo...');
-          setTimeout(() => executeTopUpProcess(), 100);
-          return true;
-        }
-      }
+      case TRANSACTION_ACTIONS.REQUEST_PIN:
+        // Satu-satunya gerbang menuju eksekusi transaksi. PIN hanya dapat
+        // dimasukkan melalui keypad layar (AccessiblePinInput).
+        playSuccessSound();
+        setTxState((prev) => ({ ...prev, step: TRANSACTION_STEPS.AWAITING_PIN }));
+        setIsPinModalOpen(true);
+        speakText(
+          'Silakan masukkan enam digit PIN transaksi Anda secara rahasia melalui keypad di layar.'
+        );
+        return true;
 
-      if (parsed.intent === 'CHANGE_AMOUNT') {
+      case TRANSACTION_ACTIONS.CHANGE_AMOUNT:
         setTxState((prev) => ({ ...prev, step: TRANSACTION_STEPS.ENTERING_AMOUNT }));
         speakText('Silakan sebutkan nominal baru yang Anda inginkan.');
         return true;
-      }
 
-      if (parsed.intent === 'CHANGE_RECIPIENT' && cur.type === 'TRANSFER') {
-        setTxState((prev) => ({ ...prev, step: TRANSACTION_STEPS.SELECTING_RECIPIENT, recipient: null }));
+      case TRANSACTION_ACTIONS.CHANGE_RECIPIENT:
+        setTxState((prev) => ({
+          ...prev,
+          step: TRANSACTION_STEPS.SELECTING_RECIPIENT,
+          recipient: null,
+        }));
         speakText('Silakan sebutkan nama penerima baru.');
         return true;
-      }
 
-      // Ucapan lain saat konfirmasi
-      playErrorSound();
-      speakText('Katakan Lanjut atau Setuju untuk melanjutkan, atau katakan Batal untuk membatalkan.');
-      return true;
-    }
+      case TRANSACTION_ACTIONS.CHANGE_MERCHANT:
+        setTxState((prev) => ({
+          ...prev,
+          step: TRANSACTION_STEPS.SELECTING_MERCHANT,
+          merchant: null,
+        }));
+        speakText('Silakan sebutkan nama merchant baru.');
+        return true;
 
-    // 6. Jika sedang AWAITING_PIN
-    if (cur.step === TRANSACTION_STEPS.AWAITING_PIN) {
-      // Keamanan mutlak: jangan tangani input suara sebagai PIN!
-      playErrorSound();
-      speakText('Demi keamanan saldo Anda, jangan menyuarakan PIN. Masukkan enam digit PIN menggunakan keypad pada layar.');
-      return true;
-    }
-
-    // 7. Jika sedang SUCCESS atau FAILED
-    if (cur.step === TRANSACTION_STEPS.SUCCESS || cur.step === TRANSACTION_STEPS.FAILED) {
-      if (/^(tutup|selesai|oke|ok|kembali|beranda)$/i.test(clean)) {
+      case TRANSACTION_ACTIONS.RESET:
         resetTransaction();
         return true;
-      }
-      // Mulai transaksi baru jika diucapkan
-      if (parsed.intent === 'TRANSFER') {
-        resetTransaction();
-        initiateTransfer(parsed.recipientName, parsed.amount);
-        return true;
-      }
-      if (parsed.intent === 'TOP_UP') {
-        resetTransaction();
-        initiateTopUp(parsed.amount);
-        return true;
-      }
-    }
 
-    return false;
-  }, [initiateTransfer, initiateTopUp, resetTransaction, executeTopUpProcess, playSuccessSound, playErrorSound, speakText]);
+      case TRANSACTION_ACTIONS.ERROR:
+        playErrorSound();
+        speakText(decision.message);
+        return true;
+
+      default:
+        return false; // bukan transaksi, teruskan ke command registry
+    }
+  }, [
+    initiateTransfer,
+    initiateTopUp,
+    initiateQris,
+    resetTransaction,
+    playSuccessSound,
+    playErrorSound,
+    speakText,
+  ]);
+
+  // Sinkronkan idempotency key saat state berpindah ke fase akhir.
+  useEffect(() => {
+    if (txState.step === TRANSACTION_STEPS.IDLE) {
+      idempotencyKeyRef.current = null;
+    }
+  }, [txState.step]);
 
   return (
     <VoiceTransactionContext.Provider
@@ -540,8 +674,10 @@ export function VoiceTransactionProvider({ children }) {
         txState,
         isPinModalOpen,
         pinAttempts,
+        maxPinAttempts: MAX_PIN_ATTEMPTS,
         initiateTransfer,
         initiateTopUp,
+        initiateQris,
         handleVoiceInput,
         handlePinSubmit,
         resetTransaction,
