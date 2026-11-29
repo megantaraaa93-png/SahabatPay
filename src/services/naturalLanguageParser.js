@@ -77,7 +77,24 @@ export function normalizeText(raw) {
  */
 export function parseIndonesianAmount(text) {
   if (!text) return null;
-  const clean = normalizeText(text);
+  let clean = normalizeText(text);
+
+  // Pisahkan sufiks yang menempel pada angka hasil ucapan cepat:
+  // "50rb", "100k", "2jt" -> "50 rb", "100 k", "2 jt".
+  clean = clean
+    .replace(/(\d)\s*(rb|ribu)\b/g, '$1 ribu')
+    .replace(/(\d)\s*(jt|juta)\b/g, '$1 juta')
+    .replace(/(\d)\s*k\b/g, '$1 k');
+
+  // 0. Desimal yang pemisahnya berubah menjadi spasi oleh normalisasi:
+  //    "1,5 juta" / "1.5 juta" / "1 5 juta" -> 1.500.000.
+  //    Bagian desimal dibatasi satu digit agar "50 000" tidak salah tafsir.
+  const decimalMatch = clean.match(/(?:^|\s)(\d{1,3})\s+(\d)\s+(juta|ribu)\b/);
+  if (decimalMatch) {
+    const base = parseFloat(`${decimalMatch[1]}.${decimalMatch[2]}`);
+    const multiplier = decimalMatch[3] === 'juta' ? 1000000 : 1000;
+    return Math.round(base * multiplier);
+  }
 
   // 1. Coba format angka langsung dengan separator titik/koma (e.g. 50.000, Rp 50.000, 100000)
   const directDigitsMatch = clean.match(/(?:rp\s*)?(\d{1,3}(?:[.,]\d{3})+(?!\d)|\b\d{4,9}\b)/i);
@@ -213,6 +230,114 @@ export function parseIndonesianAmount(text) {
 }
 
 /**
+ * Kata yang tidak boleh dianggap bagian dari nama penerima.
+ */
+const NON_NAME_WORDS = new Set([
+  ...Object.keys(WORD_TO_NUMBER),
+  'puluh',
+  'ratus',
+  'ribu',
+  'juta',
+  'belas',
+  'rb',
+  'k',
+  'rp',
+  'rupiah',
+  'uang',
+  'saldo',
+  'saja',
+  'dong',
+  'ya',
+  'sekarang',
+  'tolong',
+  'saya',
+  'mau',
+  'ingin',
+  'transfer',
+  'kirim',
+  'kirimkan',
+  'tf',
+  'ke',
+  'kepada',
+  'untuk',
+]);
+
+/**
+ * Mengambil frasa nama penerima setelah "ke" / "kepada" / "untuk".
+ *
+ * @param {string} clean teks yang sudah dinormalisasi
+ * @returns {{name: string|null, index: number}}
+ */
+export function extractRecipientPhrase(clean) {
+  const match = clean.match(/(?:^|\s)(?:ke|kepada|untuk|buat)\s+(.+)$/i);
+  if (!match) return { name: null, index: -1 };
+
+  const name = match[1]
+    .replace(/\d[\d.,]*(?:rb|ribu|jt|juta|k)?/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter((word) => word && !/\d/.test(word) && !NON_NAME_WORDS.has(word))
+    .join(' ')
+    .trim();
+
+  return { name: name || null, index: match.index };
+}
+
+/**
+ * Mengubah deretan angka yang diucapkan menjadi digit.
+ * Contoh: "nol delapan satu tiga sembilan" -> "08139".
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+export function parseSpokenDigits(raw) {
+  const direct = String(raw || '').replace(/\D/g, '');
+
+  const DIGIT_WORDS = {
+    nol: '0',
+    kosong: '0',
+    satu: '1',
+    dua: '2',
+    tiga: '3',
+    empat: '4',
+    lima: '5',
+    enam: '6',
+    tujuh: '7',
+    delapan: '8',
+    sembilan: '9',
+  };
+
+  let spoken = '';
+  normalizeText(raw)
+    .split(' ')
+    .forEach((word) => {
+      if (DIGIT_WORDS[word]) spoken += DIGIT_WORDS[word];
+      else if (/^\d+$/.test(word)) spoken += word;
+    });
+
+  return spoken.length > direct.length ? spoken : direct;
+}
+
+/**
+ * Deteksi perintah "tambah penerima baru" (dipakai bersama oleh suara dan teks).
+ *
+ * @param {string} rawText
+ * @returns {boolean}
+ */
+export function isAddRecipientCommand(rawText) {
+  const clean = normalizeText(rawText);
+  if (!clean) return false;
+
+  return (
+    /^(saya\s+)?(mau|ingin)\s+(menambahkan|tambah|tambahkan|menyimpan|simpan)\s+(penerima|kontak|nomor)(\s+(baru|tujuan))?$/.test(clean) ||
+    /^(tambah|tambahkan|menambahkan|simpan|daftarkan)\s+(penerima|kontak|nomor)(\s+(baru|tujuan))?$/.test(clean) ||
+    /^(penerima|kontak)\s+baru$/.test(clean) ||
+    /^tambah\s+nomor\s+(baru|tujuan)$/.test(clean)
+  );
+}
+
+/**
  * Ekstraksi intent dan entitas dari ucapan pengguna.
  *
  * @param {string} rawText - Ucapan mentah pengguna
@@ -282,52 +407,81 @@ export function parseVoiceCommand(rawText) {
         intent: 'QRIS',
         amount,
         recipientName: null,
-        merchantQuery: resolvedMerchant ? resolvedMerchant.merchantName : merchantQuery,
+        // Kueri mentah dipertahankan agar orkestrator dapat mendeteksi nama
+        // merchant yang ambigu, bukan langsung memilih kandidat pertama.
+        merchantQuery: merchantQuery || null,
         rawText,
       };
     }
   }
 
-  // 5. Deteksi TRANSFER: e.g. "transfer 50 ribu ke megan", "kirim uang lima puluh ribu ke budi"
-  const isTransferKeyword = /\b(transfer|kirim|kirimkan|tf)\b/i.test(clean) && !/\btop\s*up\b/i.test(clean);
+  // 4c. Deteksi penambahan penerima baru.
+  if (isAddRecipientCommand(rawText)) {
+    return { intent: 'ADD_RECIPIENT', amount: null, recipientName: null, rawText };
+  }
+
+  // 5. Deteksi TRANSFER: e.g. "transfer 50 ribu ke megan", "kirim uang lima puluh ribu ke budi",
+  //    "transfer ke Andi lima puluh ribu", "tf andi 50rb".
+  const isTransferKeyword = /\b(transfer|transferkan|kirim|kirimkan|tf)\b/i.test(clean) && !/\btop\s*up\b/i.test(clean);
   if (isTransferKeyword) {
-    let recipientName = null;
-    let amount = null;
+    const phrase = extractRecipientPhrase(clean);
+    let recipientName = phrase.name;
 
-    // Cek pola: "... ke [Nama]" atau "... untuk [Nama]" atau "... kepada [Nama]"
-    const toMatch = clean.match(/(?:ke|untuk|kepada)\s+([a-z0-9\s]+)$/i);
-    if (toMatch) {
-      recipientName = toMatch[1].trim();
-      // Bersihkan kata stopword di akhir nama jika ada
-      recipientName = recipientName.replace(/\s+(saja|dong|ya|sekarang)$/i, '').trim();
-    }
-
-    // Ambil nominal dari bagian kalimat di luar kata transfer dan nama
+    // Nominal dihitung dari sisa kalimat tanpa nama penerima, agar angka di
+    // dalam nama tidak terbaca sebagai nominal.
     let amountText = clean;
-    if (recipientName && toMatch) {
-      amountText = clean.slice(0, toMatch.index);
+    if (phrase.index >= 0) {
+      amountText = clean.slice(0, phrase.index);
     }
-    // Hapus kata transfer / kirim uang
-    amountText = amountText.replace(/\b(transfer|kirim\s+uang|kirim\s+saldo|kirim|tf|tolong|saya\s+mau|saya\s+ingin)\b/gi, ' ');
-    amount = parseIndonesianAmount(amountText);
+    amountText = amountText.replace(
+      /\b(transfer|transferkan|kirim\s+uang|kirim\s+saldo|kirimkan|kirim|tf|tolong|saya\s+mau|saya\s+ingin|sebesar|nominal)\b/gi,
+      ' '
+    );
+    let amount = parseIndonesianAmount(amountText);
 
-    // Jika belum dapat penerima dari kata "ke", coba pola "transfer [Nama] [Nominal]"
+    // Nominal bisa disebut setelah nama penerima, mis. "transfer ke Andi lima
+    // puluh ribu". Bila belum terbaca, buang kata nama dari kalimat lalu hitung
+    // ulang nominalnya.
+    if (!amount && recipientName) {
+      const nameWords = new Set(recipientName.split(' '));
+      const withoutName = clean
+        .split(' ')
+        .filter((word) => !nameWords.has(word))
+        .join(' ')
+        .replace(
+          /\b(transfer|transferkan|kirim\s+uang|kirim\s+saldo|kirimkan|kirim|tf|tolong|saya\s+mau|saya\s+ingin|sebesar|nominal)\b/gi,
+          ' '
+        );
+      amount = parseIndonesianAmount(withoutName);
+    }
+
+    // Pola tanpa kata "ke": "transfer andi lima puluh ribu".
     if (!recipientName) {
-      const altMatch = clean.match(/(?:transfer|kirim|tf)\s+([a-z]+)\s+(.+)/i);
+      const altMatch = clean.match(/(?:transfer|transferkan|kirim|kirimkan|tf)\s+(.+)$/i);
       if (altMatch) {
-        const potentialName = altMatch[1];
-        // Pastikan bukan kata nominal seperti "sepuluh", "lima", "seratus", "uang", "saldo"
-        const isNotNumber = !WORD_TO_NUMBER[potentialName] && !/^(uang|saldo|rp|\d+)$/i.test(potentialName);
+        const tokens = altMatch[1].trim().split(' ');
+        const firstWord = tokens[0];
+        const isNotNumber =
+          firstWord &&
+          !WORD_TO_NUMBER[firstWord] &&
+          !/^(\d[\d.,]*|uang|saldo|rp|ke|kepada|untuk)$/i.test(firstWord);
+
         if (isNotNumber) {
-          recipientName = potentialName;
-          amount = parseIndonesianAmount(altMatch[2]);
+          recipientName = tokens
+            .filter((word) => !NON_NAME_WORDS.has(word) && !/\d/.test(word))
+            .join(' ')
+            .trim() || null;
+          amount = parseIndonesianAmount(altMatch[1].replace(firstWord, ' '));
         }
       }
     }
 
+    // Jangan menebak: bila nama hanya berisi kata umum, anggap belum disebut.
+    if (recipientName && recipientName.length < 2) recipientName = null;
+
     return {
       intent: 'TRANSFER',
-      amount,
+      amount: amount && amount > 0 ? amount : null,
       recipientName,
       rawText,
     };

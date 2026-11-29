@@ -14,6 +14,7 @@ class AudioService {
     this.isMuted = false;
     this.speechRate = 0.95; // Default ramah pemahaman fonem Bahasa Indonesia
     this.lastSpokenText = '';
+    this.lastSpokenAt = 0;
     this.audioCtx = null;
     this.isSpeaking = false;
     this.onSpeakingStateChange = null;
@@ -96,11 +97,23 @@ class AudioService {
 
     if (this.isMuted) return;
 
+    // Cegah pembacaan pesan yang sama berulang-ulang (mis. status yang
+    // ter-render ulang). Pengulangan eksplisit lewat repeatLast() tetap jalan.
+    const now = Date.now();
+    if (
+      options.allowRepeat !== true &&
+      cleanText === this.lastSpokenText &&
+      now - this.lastSpokenAt < 1500
+    ) {
+      return;
+    }
+
     if (cancelPrevious) {
       window.speechSynthesis.cancel();
     }
 
     this.lastSpokenText = cleanText;
+    this.lastSpokenAt = now;
 
     const utterance = new SpeechSynthesisUtterance(cleanText);
     utterance.lang = 'id-ID';
@@ -130,7 +143,7 @@ class AudioService {
    */
   repeatLast() {
     if (this.lastSpokenText) {
-      this.speak(this.lastSpokenText);
+      this.speak(this.lastSpokenText, { allowRepeat: true });
     }
   }
 

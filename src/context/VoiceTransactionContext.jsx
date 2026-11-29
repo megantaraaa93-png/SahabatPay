@@ -5,7 +5,7 @@ import { useA11y } from './A11yContext';
 import { useAudioGuidance } from '../hooks/useAudioGuidance';
 import { parseVoiceCommand, parseIndonesianAmount, normalizeText } from '../services/naturalLanguageParser';
 import { matchRecipient } from '../services/voiceRecipientMatcher';
-import { validateMerchant } from '../services/merchantService';
+import { validateMerchant, findMerchants } from '../services/merchantService';
 import { formatRupiah } from '../utils/formatCurrency';
 import { validateTransactionAmount } from '../utils/transactionUtils';
 import { isPinVerified } from '../utils/pinResult';
@@ -271,22 +271,77 @@ export function VoiceTransactionProvider({ children }) {
     let resolvedMerchant = null;
 
     if (merchantParam) {
-      const check = validateMerchant(merchantParam);
+      if (typeof merchantParam === 'object') {
+        const check = validateMerchant(merchantParam);
 
-      if (!check.isValid) {
-        playErrorSound();
-        speakText(`${check.error} Silakan sebutkan nama merchant demo lain, misalnya Sumeleh Coffee atau Minimarket Sahabat.`);
-        setTxState({
-          ...IDLE_STATE,
-          type: 'QRIS',
-          step: TRANSACTION_STEPS.SELECTING_MERCHANT,
-          amount: amountParam,
-          error: check.error,
-        });
-        return;
+        if (!check.isValid) {
+          playErrorSound();
+          speakText(`${check.error} Silakan sebutkan nama merchant demo lain, misalnya Sumeleh Coffee atau Minimarket Sahabat.`);
+          setTxState({
+            ...IDLE_STATE,
+            type: 'QRIS',
+            step: TRANSACTION_STEPS.SELECTING_MERCHANT,
+            amount: amountParam,
+            error: check.error,
+          });
+          return;
+        }
+
+        resolvedMerchant = check.merchant;
+      } else {
+        const found = findMerchants(merchantParam);
+        const activeMerchants = found.filter((m) => m.status === 'active');
+
+        // Jangan menebak bila nama merchant cocok dengan lebih dari satu toko.
+        if (activeMerchants.length > 1) {
+          const names = activeMerchants.map((m) => m.merchantName);
+          playSuccessSound();
+          speakText(
+            `Ada beberapa merchant yang mirip: ${names
+              .slice(0, 3)
+              .join(', ')}. Silakan sebutkan nama merchant dengan lebih jelas.`
+          );
+          setTxState({
+            ...IDLE_STATE,
+            type: 'QRIS',
+            step: TRANSACTION_STEPS.SELECTING_MERCHANT,
+            amount: amountParam,
+            candidates: activeMerchants,
+          });
+          return;
+        }
+
+        if (activeMerchants.length === 1) {
+          resolvedMerchant = activeMerchants[0];
+        } else if (found.length > 0) {
+          const inactive = found[0];
+          playErrorSound();
+          speakText(
+            `Merchant ${inactive.merchantName} saat ini sedang nonaktif dan tidak dapat menerima pembayaran.`
+          );
+          setTxState({
+            ...IDLE_STATE,
+            type: 'QRIS',
+            step: TRANSACTION_STEPS.SELECTING_MERCHANT,
+            amount: amountParam,
+            error: `Merchant "${inactive.merchantName}" sedang nonaktif.`,
+          });
+          return;
+        } else {
+          playErrorSound();
+          speakText(
+            'Merchant tidak terdaftar. Silakan sebutkan nama merchant demo, misalnya Sumeleh Coffee, Minimarket Sahabat, atau Kantin Kampus.'
+          );
+          setTxState({
+            ...IDLE_STATE,
+            type: 'QRIS',
+            step: TRANSACTION_STEPS.SELECTING_MERCHANT,
+            amount: amountParam,
+            error: 'Merchant tidak terdaftar.',
+          });
+          return;
+        }
       }
-
-      resolvedMerchant = check.merchant;
     }
 
     if (!resolvedMerchant) {

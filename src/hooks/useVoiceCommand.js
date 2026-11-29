@@ -16,6 +16,7 @@ import {
   normalizeVoiceText,
   findMatchingCommand,
 } from '../services/voiceCommandRegistry';
+import { isAddRecipientCommand, parseSpokenDigits } from '../services/naturalLanguageParser';
 import { addMessage } from '../services/assistantConversation';
 
 // ============================================================
@@ -30,6 +31,7 @@ export function useVoiceCommand() {
 
   const {
     mode,
+    isAudioMode,
     setMode,
     setTremorShieldEnabled,
     setCognitiveDelayEnabled,
@@ -263,13 +265,15 @@ export function useVoiceCommand() {
           }
           recipientFlowRef.current = { step: 'awaiting_phone', alias: aliasText, phone: '' };
           playSuccessSound();
-          navigate('/recipients', { state: { openAddModal: true, voiceDraft: { alias: aliasText, phone: '' } } });
+          if (!isAudioMode) {
+            navigate('/recipients', { state: { openAddModal: true, voiceDraft: { alias: aliasText, phone: '' } } });
+          }
           speakText(`Nama penerima ${aliasText}. Sekarang sebutkan nomor telepon penerima minimal sembilan digit.`);
           return;
         }
 
         if (flow.step === 'awaiting_phone') {
-          const digits = String(rawText || '').replace(/\D/g, '');
+          const digits = parseSpokenDigits(rawText);
           if (digits.length < 9) {
             playErrorSound();
             speakText('Nomor telepon belum lengkap atau kurang dari sembilan digit. Silakan ulangi nomor telepon penerima.');
@@ -284,7 +288,9 @@ export function useVoiceCommand() {
           const registered = findRegisteredUser(digits);
           recipientFlowRef.current = { step: 'awaiting_confirm', alias: flow.alias, phone: digits };
           playSuccessSound();
-          navigate('/recipients', { state: { openAddModal: true, voiceDraft: { alias: flow.alias, phone: digits } } });
+          if (!isAudioMode) {
+            navigate('/recipients', { state: { openAddModal: true, voiceDraft: { alias: flow.alias, phone: digits } } });
+          }
           const regNote = registered
             ? `Nomor terdaftar atas nama ${registered.name}.`
             : 'Nomor belum terdaftar di SahabatPay, sehingga akan disimpan sebagai penerima simulasi.';
@@ -302,7 +308,9 @@ export function useVoiceCommand() {
             if (res.success) {
               playSuccessSound();
               window.dispatchEvent(new CustomEvent('sahabatpay:recipients-updated'));
-              navigate('/recipients', { state: { openAddModal: false } });
+              if (!isAudioMode) {
+                navigate('/recipients', { state: { openAddModal: false } });
+              }
               const simMsg = res.recipient?.isDemo
                 ? ' sebagai penerima simulasi'
                 : '';
@@ -320,10 +328,7 @@ export function useVoiceCommand() {
       }
 
       // Trigger Voice-Driven Add Recipient
-      if (
-        /^(saya\s+(mau|ingin)\s+)?(menambahkan|tambah|tambahkan|simpan)\s+(penerima|nomor\s+tujuan|nomor\s+baru)(\s+baru)?$/.test(clean) ||
-        /^tambah\s+penerima$/.test(clean)
-      ) {
+      if (isAddRecipientCommand(rawText)) {
         if (!ctx.user) {
           playErrorSound();
           speakText('Silakan masuk ke akun terlebih dahulu untuk menambahkan penerima.');
@@ -331,8 +336,7 @@ export function useVoiceCommand() {
         }
         recipientFlowRef.current = { step: 'awaiting_name', alias: '', phone: '' };
         playSuccessSound();
-        navigate('/recipients', { state: { openAddModal: true, voiceDraft: { alias: '', phone: '' } } });
-        speakText('Membuka formulir tambah penerima. Silakan sebutkan nama atau alias penerima yang ingin Anda simpan.');
+        speakText('Silakan sebutkan atau ketik nama penerima yang ingin Anda simpan.');
         return;
       }
 

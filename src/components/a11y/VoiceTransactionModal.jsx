@@ -149,6 +149,18 @@ export default function VoiceTransactionModal({ variant = 'floating' }) {
                   {txState.error && (
                     <p className="text-xs font-medium text-brand-coral">{txState.error}</p>
                   )}
+                  {txState.candidates.length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {txState.candidates.map((c, i) => (
+                        <span
+                          key={i}
+                          className="rounded-lg bg-stone-100 px-2 py-1 text-xs font-medium text-stone-700 dark:bg-stone-800 dark:text-stone-300"
+                        >
+                          {c.merchantName || c.name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 

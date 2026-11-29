@@ -19,6 +19,8 @@ const {
 const {
   parseVoiceCommand,
   parseIndonesianAmount,
+  isAddRecipientCommand,
+  parseSpokenDigits,
 } = await import('../src/services/naturalLanguageParser.js');
 
 const {
@@ -33,7 +35,7 @@ const { executeQrisPayment, executeTopUp, executeTransfer, loadUserWallet } = aw
   '../src/services/walletService.js'
 );
 
-const { DEMO_MERCHANTS, generateQrisPayload } = await import('../src/services/merchantService.js');
+const { DEMO_MERCHANTS, generateQrisPayload, findMerchants } = await import('../src/services/merchantService.js');
 const { demoUser } = await import('../src/services/demoData.js');
 
 const secondUser = {
@@ -161,6 +163,82 @@ describe('Audio Assistant - Perintah QRIS', () => {
     assert.equal(replay.success, true);
     assert.equal(replay.isIdempotentReplay, true);
     assert.equal(loadUserWallet(demoUser).balance, startBalance - 25000);
+  });
+});
+
+describe('Audio Assistant - Akurasi Perintah Suara dan Teks', () => {
+  it('mengenali variasi kalimat transfer yang umum diucapkan', () => {
+    const variants = [
+      ['transfer 50 ribu ke Andi', 50000, 'andi'],
+      ['transfer lima puluh ribu rupiah ke Andi', 50000, 'andi'],
+      ['transfer 50rb ke Andi', 50000, 'andi'],
+      ['tf andi 50rb', 50000, 'andi'],
+      ['kirim uang lima puluh ribu ke budi', 50000, 'budi'],
+      ['transfer ke Siti Aminah lima puluh ribu', 50000, 'siti aminah'],
+      ['transfer seratus dua puluh lima ribu ke Andi', 125000, 'andi'],
+      ['transfer 1.5 juta ke Andi', 1500000, 'andi'],
+    ];
+
+    variants.forEach(([text, amount, recipientName]) => {
+      const parsed = parseVoiceCommand(text);
+      assert.equal(parsed.intent, 'TRANSFER', `intent untuk "${text}"`);
+      assert.equal(parsed.amount, amount, `nominal untuk "${text}"`);
+      assert.equal(parsed.recipientName, recipientName, `penerima untuk "${text}"`);
+    });
+  });
+
+  it('tidak menebak penerima atau nominal yang belum disebut', () => {
+    const noRecipient = parseVoiceCommand('transfer 50 ribu');
+    assert.equal(noRecipient.intent, 'TRANSFER');
+    assert.equal(noRecipient.recipientName, null);
+    assert.equal(noRecipient.amount, 50000);
+
+    const noAmount = parseVoiceCommand('transfer ke Andi');
+    assert.equal(noAmount.intent, 'TRANSFER');
+    assert.equal(noAmount.amount, null);
+    assert.equal(noAmount.recipientName, 'andi');
+  });
+
+  it('mengurai nominal dengan sufiks, desimal, dan kata bilangan', () => {
+    assert.equal(parseIndonesianAmount('lima puluh ribu rupiah'), 50000);
+    assert.equal(parseIndonesianAmount('50 rb'), 50000);
+    assert.equal(parseIndonesianAmount('100k'), 100000);
+    assert.equal(parseIndonesianAmount('2jt'), 2000000);
+    assert.equal(parseIndonesianAmount('1,5 juta'), 1500000);
+    assert.equal(parseIndonesianAmount('1.5 juta'), 1500000);
+    assert.equal(parseIndonesianAmount('dua juta lima ratus ribu'), 2500000);
+    assert.equal(parseIndonesianAmount('seratus dua puluh lima ribu'), 125000);
+  });
+
+  it('mengenali perintah tambah penerima dalam beberapa variasi', () => {
+    assert.equal(parseVoiceCommand('tambah penerima baru').intent, 'ADD_RECIPIENT');
+    assert.equal(parseVoiceCommand('tambahkan kontak baru').intent, 'ADD_RECIPIENT');
+    assert.equal(parseVoiceCommand('saya mau menambahkan kontak baru').intent, 'ADD_RECIPIENT');
+    assert.equal(isAddRecipientCommand('simpan nomor baru'), true);
+    assert.equal(isAddRecipientCommand('transfer 50 ribu ke Andi'), false);
+  });
+
+  it('mengubah nomor telepon yang diucapkan menjadi digit', () => {
+    assert.equal(
+      parseSpokenDigits('nol delapan satu tiga sembilan delapan tujuh enam lima empat tiga dua'),
+      '081398765432'
+    );
+    assert.equal(parseSpokenDigits('0813 9876 5432'), '081398765432');
+  });
+
+  it('mendeteksi merchant ambigu alih-alih memilih yang pertama', () => {
+    // "Toko" hanya cocok dengan satu merchant, sedangkan "a" cocok dengan banyak.
+    assert.equal(findMerchants('Toko').length, 1);
+    assert.ok(findMerchants('a').length > 1);
+    assert.equal(findMerchants('MERCH-001').length, 1);
+  });
+
+  it('mempertahankan kueri merchant mentah agar ambiguitas bisa ditanyakan', () => {
+    const parsed = parseVoiceCommand('bayar qris 20 ribu di s');
+    assert.equal(parsed.intent, 'QRIS');
+    assert.equal(parsed.amount, 20000);
+    // Bukan nama merchant pertama, melainkan kueri pengguna apa adanya.
+    assert.equal(parsed.merchantQuery, 's');
   });
 });
 

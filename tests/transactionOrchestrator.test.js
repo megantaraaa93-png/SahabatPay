@@ -171,6 +171,38 @@ describe('Orkestrasi Transaksi - Gerbang Konfirmasi dan PIN', () => {
   });
 });
 
+describe('Orkestrasi Transaksi - Klarifikasi dan Perintah Informatif', () => {
+  it('mengambil nama penerima tanpa menyertakan sufiks nominal', () => {
+    const decision = decide(TRANSACTION_STEPS.SELECTING_RECIPIENT, 'TRANSFER', 'andi 50rb');
+    assert.equal(decision.action, TRANSACTION_ACTIONS.SET_RECIPIENT);
+    assert.equal(decision.name, 'andi');
+  });
+
+  it('meminta nama penerima bila hanya nominal yang disebut', () => {
+    const decision = decide(TRANSACTION_STEPS.SELECTING_RECIPIENT, 'TRANSFER', 'lima puluh ribu');
+    assert.equal(decision.action, TRANSACTION_ACTIONS.ERROR);
+    assert.match(decision.message, /nama penerima/i);
+  });
+
+  it('tidak menebak nama merchant dari kata umum', () => {
+    const decision = decide(TRANSACTION_STEPS.SELECTING_MERCHANT, 'QRIS', 'bayar qris');
+    assert.equal(decision.action, TRANSACTION_ACTIONS.ERROR);
+    assert.match(decision.message, /merchant/i);
+  });
+
+  it('meneruskan perintah informatif saat menunggu konfirmasi', () => {
+    const decision = decide(TRANSACTION_STEPS.AWAITING_CONFIRMATION, 'TRANSFER', 'cek saldo');
+    assert.equal(decision.action, TRANSACTION_ACTIONS.UNHANDLED);
+  });
+
+  it('tidak pernah menerima PIN lewat suara atau teks', () => {
+    const decision = decide(TRANSACTION_STEPS.AWAITING_PIN, 'TRANSFER', '123456');
+    assert.equal(decision.action, TRANSACTION_ACTIONS.ERROR);
+    assert.equal(decision.security, true);
+    assert.match(decision.message, /keypad/i);
+  });
+});
+
 describe('Verifikasi PIN - Kontrak Hasil AuthContext', () => {
   it('membaca objek { success } dengan benar', () => {
     // Regresi PIN bypass: objek selalu truthy jika dipakai langsung.

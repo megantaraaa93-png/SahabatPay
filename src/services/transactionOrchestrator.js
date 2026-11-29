@@ -50,6 +50,32 @@ export const TRANSACTION_ACTIONS = {
 const CLOSE_PATTERN = /^(tutup|selesai|oke|ok|kembali|beranda)$/i;
 const CHANGE_MERCHANT_PATTERN = /^(ganti|ubah)\s+(merchant|toko|tempat)/i;
 
+// Kata yang bukan bagian nama penerima/merchant.
+const NAME_STOPWORDS = new Set([
+  'nol', 'kosong', 'satu', 'se', 'dua', 'tiga', 'empat', 'lima', 'enam', 'tujuh',
+  'delapan', 'sembilan', 'sepuluh', 'sebelas', 'belas', 'puluh', 'ratus', 'ribu',
+  'juta', 'rb', 'k', 'rp', 'rupiah', 'uang', 'saldo', 'saja', 'dong', 'ya',
+  'sekarang', 'tolong', 'saya', 'mau', 'ingin', 'transfer', 'kirim', 'kirimkan',
+  'tf', 'ke', 'kepada', 'untuk', 'di', 'bayar', 'qris', 'nominal', 'sebesar',
+]);
+
+/**
+ * Mengambil sisa teks yang berpotensi menjadi nama setelah kata angka dibuang.
+ * Dipakai agar perintah seperti "Budi lima puluh ribu" tetap terbaca.
+ *
+ * @param {string} clean
+ * @returns {string|null}
+ */
+function extractNameCandidate(clean) {
+  const words = String(clean || '')
+    .replace(/\d[\d.,]*(?:rb|ribu|jt|juta|k)?/g, ' ')
+    .split(/\s+/)
+    .filter((word) => word && !/\d/.test(word) && !NAME_STOPWORDS.has(word));
+
+  const name = words.join(' ').trim();
+  return name.length >= 2 ? name : null;
+}
+
 /**
  * Memutuskan langkah transaksi berikutnya.
  *
@@ -101,14 +127,6 @@ export function decideTransactionAction({ step, type, parsed, clean }) {
 
   // 3. Menunggu nama penerima.
   if (step === TRANSACTION_STEPS.SELECTING_RECIPIENT) {
-    if (amount && !recipientName) {
-      return {
-        action: TRANSACTION_ACTIONS.ERROR,
-        message:
-          'Sebutkan nama penerima terlebih dahulu. Contoh: transfer lima puluh ribu ke Budi.',
-      };
-    }
-
     if (intent === 'CONFIRM') {
       return {
         action: TRANSACTION_ACTIONS.ERROR,
@@ -117,20 +135,21 @@ export function decideTransactionAction({ step, type, parsed, clean }) {
       };
     }
 
-    const name = recipientName || clean.replace(/^(ke|untuk|kepada)\s+/i, '');
+    const name = recipientName || extractNameCandidate(clean);
+
+    if (!name) {
+      return {
+        action: TRANSACTION_ACTIONS.ERROR,
+        message:
+          'Nama penerima belum terbaca. Silakan sebutkan nama penerima, misalnya Siti Aminah.',
+      };
+    }
+
     return { action: TRANSACTION_ACTIONS.SET_RECIPIENT, name };
   }
 
   // 3b. Menunggu nama merchant QRIS.
   if (step === TRANSACTION_STEPS.SELECTING_MERCHANT) {
-    if (amount && !merchantQuery) {
-      return {
-        action: TRANSACTION_ACTIONS.ERROR,
-        message:
-          'Sebutkan nama merchant terlebih dahulu. Contoh: bayar QRIS dua puluh lima ribu di Sumeleh Coffee.',
-      };
-    }
-
     if (intent === 'CONFIRM') {
       return {
         action: TRANSACTION_ACTIONS.ERROR,
@@ -139,7 +158,16 @@ export function decideTransactionAction({ step, type, parsed, clean }) {
       };
     }
 
-    const name = merchantQuery || clean.replace(/^(di|ke|kepada|merchant)\s+/i, '');
+    const name = merchantQuery || extractNameCandidate(clean);
+
+    if (!name) {
+      return {
+        action: TRANSACTION_ACTIONS.ERROR,
+        message:
+          'Nama merchant belum terbaca. Silakan sebutkan nama merchant, misalnya Sumeleh Coffee.',
+      };
+    }
+
     return { action: TRANSACTION_ACTIONS.SET_MERCHANT, name };
   }
 
@@ -172,6 +200,12 @@ export function decideTransactionAction({ step, type, parsed, clean }) {
 
     if (type === 'QRIS' && CHANGE_MERCHANT_PATTERN.test(clean)) {
       return { action: TRANSACTION_ACTIONS.CHANGE_MERCHANT };
+    }
+
+    // Perintah informatif lain (mis. "cek saldo") diteruskan ke registry agar
+    // pengguna tetap mendapat jawaban tanpa merusak transaksi yang tertunda.
+    if (intent === 'UNKNOWN') {
+      return { action: TRANSACTION_ACTIONS.UNHANDLED };
     }
 
     return {

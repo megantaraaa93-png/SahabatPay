@@ -95,12 +95,16 @@ export function getAllMerchants(onlyActive = false) {
 }
 
 /**
- * Mencari merchant berdasarkan ID, kode merchant, atau payload QR.
+ * Mencari seluruh merchant yang cocok dengan kueri.
+ *
+ * Dipakai untuk mendeteksi nama merchant yang ambigu: bila lebih dari satu
+ * kandidat, asisten wajib bertanya klarifikasi alih-alih menebak.
+ *
  * @param {string} query
- * @returns {Object|null}
+ * @returns {Array<Object>}
  */
-export function findMerchant(query) {
-  if (!query) return null;
+export function findMerchants(query) {
+  if (!query) return [];
   const clean = String(query).trim();
 
   // 1. Cek apakah ini string payload QR internal
@@ -110,24 +114,32 @@ export function findMerchant(query) {
     if (parts.length >= 4) {
       const mId = parts[2];
       const mCode = parts[3];
-      return (
-        DEMO_MERCHANTS.find(
-          (m) => m.merchantId.toUpperCase() === mId.toUpperCase() || m.merchantCode.toUpperCase() === mCode.toUpperCase()
-        ) || null
+      const found = DEMO_MERCHANTS.find(
+        (m) => m.merchantId.toUpperCase() === mId.toUpperCase() || m.merchantCode.toUpperCase() === mCode.toUpperCase()
       );
+      return found ? [found] : [];
     }
+    return [];
   }
 
-  // 2. Cek berdasarkan merchantId atau merchantCode
+  // 2. Cocokkan ID/kode merchant terlebih dahulu; bila tepat, hasilnya tunggal.
   const upperQuery = clean.toUpperCase();
-  return (
-    DEMO_MERCHANTS.find(
-      (m) =>
-        m.merchantId.toUpperCase() === upperQuery ||
-        m.merchantCode.toUpperCase() === upperQuery ||
-        m.merchantName.toUpperCase().includes(upperQuery)
-    ) || null
+  const exactMatches = DEMO_MERCHANTS.filter(
+    (m) => m.merchantId.toUpperCase() === upperQuery || m.merchantCode.toUpperCase() === upperQuery
   );
+  if (exactMatches.length > 0) return exactMatches;
+
+  // 3. Cocokkan sebagian nama merchant.
+  return DEMO_MERCHANTS.filter((m) => m.merchantName.toUpperCase().includes(upperQuery));
+}
+
+/**
+ * Mencari merchant berdasarkan ID, kode merchant, atau payload QR.
+ * @param {string} query
+ * @returns {Object|null}
+ */
+export function findMerchant(query) {
+  return findMerchants(query)[0] || null;
 }
 
 /**

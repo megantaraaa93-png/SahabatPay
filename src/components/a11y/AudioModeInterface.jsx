@@ -96,6 +96,19 @@ export default function AudioModeInterface() {
     Boolean(txState?.step) &&
     txState.step !== TRANSACTION_STEPS.IDLE;
 
+  // Pesan asisten terakhir, ditampilkan ringkas di atas panel transaksi.
+  const latestAssistantMessage = [...messages]
+    .reverse()
+    .find((message) => message.role === 'assistant');
+
+  // Waktu perubahan status transaksi terakhir. Pesan asisten yang lebih baru
+  // dari ini adalah jawaban untuk perintah informatif (mis. "cek saldo") dan
+  // perlu tetap terlihat di atas panel transaksi.
+  const lastTxChangeRef = useRef(0);
+  useEffect(() => {
+    lastTxChangeRef.current = Date.now();
+  }, [txState?.step, txState?.amount, txState?.recipient, txState?.merchant]);
+
   // Pengumuman ketika memasuki Audio Mode atau berpindah halaman
   useEffect(() => {
     if (!isAudioMode) return;
@@ -624,8 +637,20 @@ export default function AudioModeInterface() {
             pendek. Riwayat percakapan tetap utuh dan muncul kembali setelah
             transaksi selesai. */}
         {isTxPanelVisible ? (
-          <div className="shrink-0 rounded-2xl">
-            <VoiceTransactionModal variant="inline" />
+          <div className="shrink-0 flex flex-col gap-1">
+            {/* Ringkasan jawaban terakhir tetap terlihat agar perintah
+                informatif (mis. "cek saldo") tidak hilang di balik panel
+                transaksi. */}
+            {latestAssistantMessage &&
+              latestAssistantMessage.at > lastTxChangeRef.current + 250 && (
+              <p className="rounded-xl bg-white/10 border border-white/15 px-2.5 py-1 text-[11px] sm:text-xs leading-snug text-slate-100 line-clamp-2">
+                <span className="sr-only">Asisten berkata: </span>
+                {latestAssistantMessage.text}
+              </p>
+            )}
+            <div className="shrink-0 rounded-2xl">
+              <VoiceTransactionModal variant="inline" />
+            </div>
           </div>
         ) : (
           <div className="flex-1 min-h-[112px] flex flex-col rounded-2xl border border-white/15 bg-black/25 overflow-hidden">
