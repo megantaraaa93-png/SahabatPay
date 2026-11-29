@@ -17,6 +17,33 @@ class AudioService {
     this.audioCtx = null;
     this.isSpeaking = false;
     this.onSpeakingStateChange = null;
+    // Pendengar teks yang dibacakan, dipakai panel percakapan Audio Assistant.
+    this.speechListeners = new Set();
+  }
+
+  /**
+   * Berlangganan setiap teks yang dibacakan asisten.
+   * @param {Function} listener - menerima teks yang sudah disanitasi
+   * @returns {Function} fungsi berhenti berlangganan
+   */
+  subscribeSpeech(listener) {
+    if (typeof listener !== 'function') return () => {};
+    this.speechListeners.add(listener);
+    return () => this.speechListeners.delete(listener);
+  }
+
+  /**
+   * Memberitahukan teks yang dibacakan ke seluruh pendengar.
+   * @param {string} text
+   */
+  notifySpeech(text) {
+    this.speechListeners.forEach((listener) => {
+      try {
+        listener(text);
+      } catch (error) {
+        console.warn('Speech listener error:', error);
+      }
+    });
   }
 
   /**
@@ -56,11 +83,18 @@ class AudioService {
    */
   speak(text, options = {}) {
     if (typeof window === 'undefined' || !window.speechSynthesis) return;
-    if (this.isMuted) return;
 
-    const { cancelPrevious = true, rate = this.speechRate } = options;
+    const { cancelPrevious = true, rate = this.speechRate, silentLog = false } = options;
     const cleanText = this.sanitizeText(text).trim();
     if (!cleanText) return;
+
+    // Catat ke riwayat percakapan sebelum pemeriksaan mute, agar pengguna yang
+    // membisukan suara tetap dapat membaca respons asisten.
+    if (!silentLog) {
+      this.notifySpeech(cleanText);
+    }
+
+    if (this.isMuted) return;
 
     if (cancelPrevious) {
       window.speechSynthesis.cancel();
